@@ -8,7 +8,7 @@ import (
 	"github.com/myronovy/authentication/src/internal/service"
 )
 
-func NewRouter(authHandler *AuthHandler, authService service.AuthService, cfg *config.Config) *gin.Engine {
+func NewRouter(authHandler *AuthHandler, adminHandler *AdminHandler, authService service.AuthService, cfg *config.Config) *gin.Engine {
 	// gin.New (not Default) so we use the structured slog request logger instead
 	// of gin's text logger.
 	r := gin.New()
@@ -38,6 +38,20 @@ func NewRouter(authHandler *AuthHandler, authService service.AuthService, cfg *c
 		protected.POST("/logout-all", authHandler.LogoutAll)
 		protected.GET("/validate", authHandler.Validate)
 		protected.GET("/me", authHandler.Me)
+	}
+
+	// Admin console: the page is static (its JS authenticates via the
+	// access_token cookie); the API beneath it requires the admin role.
+	r.GET("/admin", adminHandler.AdminUI)
+	adminAPI := r.Group("/admin/api")
+	adminAPI.Use(AuthMiddleware(authService), RequireAdmin(authService))
+	{
+		adminAPI.GET("/allowed-emails", adminHandler.ListAllowedEmails)
+		adminAPI.POST("/allowed-emails", adminHandler.AddAllowedEmail)
+		adminAPI.DELETE("/allowed-emails", adminHandler.RemoveAllowedEmail)
+		adminAPI.GET("/allowed-redirect-urls", adminHandler.ListAllowedRedirectURLs)
+		adminAPI.POST("/allowed-redirect-urls", adminHandler.AddAllowedRedirectURL)
+		adminAPI.DELETE("/allowed-redirect-urls", adminHandler.RemoveAllowedRedirectURL)
 	}
 
 	return r

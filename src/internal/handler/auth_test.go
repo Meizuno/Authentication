@@ -61,6 +61,25 @@ func (m *mockAuthService) CleanupExpiredTokens(_ context.Context) (int64, error)
 	return 0, nil
 }
 
+// emptyAllowlistRepo is a do-nothing AllowlistRepository so the handler tests'
+// ConfigService falls back to the env floor (cfg.AllowedRedirectURLs etc.).
+type emptyAllowlistRepo struct{}
+
+func (emptyAllowlistRepo) ListEmails(context.Context) ([]domain.AllowedEmail, error) {
+	return nil, nil
+}
+func (emptyAllowlistRepo) AddEmail(context.Context, string, string) error { return nil }
+func (emptyAllowlistRepo) RemoveEmail(context.Context, string) error      { return nil }
+func (emptyAllowlistRepo) ListRedirectURLs(context.Context) ([]domain.AllowedRedirectURL, error) {
+	return nil, nil
+}
+func (emptyAllowlistRepo) AddRedirectURL(context.Context, string, string) error { return nil }
+func (emptyAllowlistRepo) RemoveRedirectURL(context.Context, string) error      { return nil }
+
+func newTestConfigSvc(cfg *config.Config) service.ConfigService {
+	return service.NewConfigService(cfg, emptyAllowlistRepo{})
+}
+
 func newTestHandler(svc *mockAuthService, cfg *config.Config) *AuthHandler {
 	gin.SetMode(gin.TestMode)
 	if cfg == nil {
@@ -71,7 +90,7 @@ func newTestHandler(svc *mockAuthService, cfg *config.Config) *AuthHandler {
 	if err != nil {
 		panic(err)
 	}
-	return NewAuthHandler(svc, cfg, signer)
+	return NewAuthHandler(svc, cfg, signer, newTestConfigSvc(cfg))
 }
 
 func TestJWKSEndpointPublishesPublicKey(t *testing.T) {
@@ -83,7 +102,7 @@ func TestJWKSEndpointPublishesPublicKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSigner: %v", err)
 	}
-	h := NewAuthHandler(&mockAuthService{}, &config.Config{}, signer)
+	h := NewAuthHandler(&mockAuthService{}, &config.Config{}, signer, newTestConfigSvc(&config.Config{}))
 
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)

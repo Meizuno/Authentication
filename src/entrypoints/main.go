@@ -85,9 +85,12 @@ func main() {
 	// Wire up layers
 	userRepo := repository.NewUserRepository(db)
 	tokenRepo := repository.NewTokenRepository(db)
-	authSvc := service.NewAuthService(cfg, userRepo, tokenRepo, signer)
-	authHandler := handler.NewAuthHandler(authSvc, cfg, signer)
-	router := handler.NewRouter(authHandler, authSvc, cfg)
+	allowlistRepo := repository.NewAllowlistRepository(db)
+	configSvc := service.NewConfigService(cfg, allowlistRepo)
+	authSvc := service.NewAuthService(cfg, userRepo, tokenRepo, signer, configSvc)
+	authHandler := handler.NewAuthHandler(authSvc, cfg, signer, configSvc)
+	adminHandler := handler.NewAdminHandler(configSvc)
+	router := handler.NewRouter(authHandler, adminHandler, authSvc, cfg)
 
 	// Periodically prune expired refresh tokens so the table stays bounded.
 	cleanupCtx, stopCleanup := context.WithCancel(context.Background())

@@ -1,0 +1,167 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"net/mail"
+	"net/url"
+	"strings"
+
+	"github.com/myronovy/authentication/src/internal/config"
+	"github.com/myronovy/authentication/src/internal/domain"
+)
+
+var (
+	ErrInvalidEmail       = errors.New("invalid email")
+	ErrInvalidRedirectURL = errors.New("invalid redirect url")
+)
+
+// ConfigService answers the login allow-list questions and lets admins manage
+// the runtime allow-lists. The effective allow-list is always the UNION of the
+// env-configured floor (ALLOWED_EMAILS / ALLOWED_REDIRECT_URLS, plus ADMIN_EMAILS
+// for logins) and the DB tables, so editing the DB can never lock out the
+// env-pinned entries or the admins.
+type ConfigService interface {
+	IsEmailAllowed(ctx context.Context, email string) bool
+	IsRedirectAllowed(ctx context.Context, redirectURL string) bool
+
+	ListAllowedEmails(ctx context.Context) ([]string, error)
+	AddAllowedEmail(ctx context.Context, email, by string) error
+	RemoveAllowedEmail(ctx context.Context, email string) error
+
+	ListAllowedRedirectURLs(ctx context.Context) ([]string, error)
+	AddAllowedRedirectURL(ctx context.Context, redirectURL, by string) error
+	RemoveAllowedRedirectURL(ctx context.Context, redirectURL string) error
+}
+
+type configService struct {
+	cfg  *config.Config
+	repo domain.AllowlistRepository
+}
+
+func NewConfigService(cfg *config.Config, repo domain.AllowlistRepository) ConfigService {
+	return &configService{cfg: cfg, repo: repo}
+}
+
+// IsEmailAllowed reports whether the email may sign in. With no allow-list
+// configured anywhere (env and DB both empty) every verified email is allowed —
+// preserving the original behaviour. Matching is case-insensitive.
+func (s *configService) IsEmailAllowed(ctx context.Context, email string) bool {
+	want := strings.ToLower(strings.TrimSpace(email))
+
+	allowed := make(map[string]struct{})
+	add := func(list []string) {
+		for _, e := range list {
+			allowed[strings.ToLower(strings.TrimSpace(e))] = struct{}{}
+		}
+	}
+	add(s.cfg.AllowedEmails)
+	add(s.cfg.AdminEmails) // admins can always reach the login (and the admin page)
+
+	if rows, err := s.repo.ListEmails(ctx); err == nil {
+		for _, r := range rows {
+			allowed[strings.ToLower(strings.TrimSpace(r.Email))] = struct{}{}
+		}
+	}
+
+	if len(allowed) == 0 {
+		return true
+	}
+	_, ok := allowed[want]
+	return ok
+}
+
+// IsRedirectAllowed reports whether redirectURL exactly matches a permitted
+// target (env floor ∪ DB). An empty allow-list permits nothing — the safe
+// default for an open-redirect guard.
+func (s *configService) IsRedirectAllowed(ctx context.Context, redirectURL string) bool {
+	for _, u := range s.cfg.AllowedRedirectURLs {
+		if redirectURL == u {
+			return true
+		}
+	}
+	rows, err := s.repo.ListRedirectURLs(ctx)
+	if err != nil {
+		return false
+	}
+	for _, r := range rows {
+		if redirectURL == r.URL {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *configService) ListAllowedEmails(ctx context.Context) ([]string, error) {
+	rows, err := s.repo.ListEmails(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r.Email)
+	}
+	return out, nil
+}
+
+func (s *configService) AddAllowedEmail(ctx context.Context, email, by string) error {
+	normalized, err := normalizeEmail(email)
+	if err != nil {
+		return err
+	}
+	return s.repo.AddEmail(ctx, normalized, by)
+}
+
+func (s *configService) RemoveAllowedEmail(ctx context.Context, email string) error {
+	normalized, err := normalizeEmail(email)
+	if err != nil {
+		return err
+	}
+	return s.repo.RemoveEmail(ctx, normalized)
+}
+
+func (s *configService) ListAllowedRedirectURLs(ctx context.Context) ([]string, error) {
+	rows, err := s.repo.ListRedirectURLs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r.URL)
+	}
+	return out, nil
+}
+
+func (s *configService) AddAllowedRedirectURL(ctx context.Context, redirectURL, by string) error {
+	if err := validateRedirectURL(redirectURL); err != nil {
+		return err
+	}
+	return s.repo.AddRedirectURL(ctx, redirectURL, by)
+}
+
+func (s *configService) RemoveAllowedRedirectURL(ctx context.Context, redirectURL string) error {
+	return s.repo.RemoveRedirectURL(ctx, strings.TrimSpace(redirectURL))
+}
+
+func normalizeEmail(email string) (string, error) {
+	trimmed := strings.TrimSpace(email)
+	addr, err := mail.ParseAddress(trimmed)
+	if err != nil || addr.Address != trimmed {
+		return "", ErrInvalidEmail
+	}
+	return strings.ToLower(trimmed), nil
+}
+
+// validateRedirectURL enforces that the value is an absolute http(s) URL with a
+// host. Exact-match matching still applies at login; this only rejects junk
+// (relative paths, javascript:, missing host) before it can ever be stored.
+func validateRedirectURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return ErrInvalidRedirectURL
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return ErrInvalidRedirectURL
+	}
+	return nil
+}
