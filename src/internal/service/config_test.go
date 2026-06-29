@@ -84,3 +84,23 @@ func TestIsRedirectAllowedEnvFloor(t *testing.T) {
 		t.Fatal("env-configured redirect (floor) should always be allowed")
 	}
 }
+
+func TestIsRedirectAllowedSelfOrigin(t *testing.T) {
+	cs := NewConfigService(&config.Config{
+		GoogleCallbackURL: "https://auth.example.com/google/callback",
+	}, newFakeAllowlistRepo())
+	ctx := context.Background()
+
+	// Same-origin (the auth service's own pages) is allowed without an entry.
+	if !cs.IsRedirectAllowed(ctx, "https://auth.example.com/admin") {
+		t.Fatal("same-origin redirect should be allowed")
+	}
+	// A different origin still requires an explicit allow-list entry.
+	if cs.IsRedirectAllowed(ctx, "https://evil.example.com/admin") {
+		t.Fatal("cross-origin redirect must not be allowed by the self-origin rule")
+	}
+	// Same host, different scheme is not same-origin.
+	if cs.IsRedirectAllowed(ctx, "http://auth.example.com/admin") {
+		t.Fatal("scheme mismatch must not count as same-origin")
+	}
+}
