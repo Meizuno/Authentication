@@ -28,6 +28,7 @@ type Config struct {
 	GoogleCallbackURL   string
 	AllowedEmails       []string
 	AllowedRedirectURLs []string
+	AdminEmails         []string
 	CookieSecure        bool
 	CookieDomain        string
 	RateLimitRPS        float64
@@ -52,6 +53,7 @@ func Load() *Config {
 		GoogleCallbackURL:   mustGetEnv("GOOGLE_CALLBACK_URL"),
 		AllowedEmails:       parseList(getEnv("ALLOWED_EMAILS", "")),
 		AllowedRedirectURLs: parseList(getEnv("ALLOWED_REDIRECT_URLS", "")),
+		AdminEmails:         parseList(getEnv("ADMIN_EMAILS", "")),
 		CookieSecure:        getBoolEnv("COOKIE_SECURE", true),
 		CookieDomain:        getEnv("COOKIE_DOMAIN", ""),
 		RateLimitRPS:        getFloatEnv("RATE_LIMIT_RPS", 5),

@@ -29,12 +29,13 @@ const (
 
 type AuthHandler struct {
 	authService service.AuthService
+	configSvc   service.ConfigService
 	cfg         *config.Config
 	signer      *signing.Signer
 }
 
-func NewAuthHandler(authService service.AuthService, cfg *config.Config, signer *signing.Signer) *AuthHandler {
-	return &AuthHandler{authService: authService, cfg: cfg, signer: signer}
+func NewAuthHandler(authService service.AuthService, cfg *config.Config, signer *signing.Signer, configSvc service.ConfigService) *AuthHandler {
+	return &AuthHandler{authService: authService, configSvc: configSvc, cfg: cfg, signer: signer}
 }
 
 // JWKS publishes the current public verification key(s) as a JWK Set. Public and
@@ -60,18 +61,6 @@ func (h *AuthHandler) clearCookie(c *gin.Context, name string) {
 func (h *AuthHandler) setTokenCookies(c *gin.Context, pair *domain.TokenPair) {
 	h.setCookie(c, refreshTokenCookie, pair.RefreshToken, refreshCookieMaxAge, true)
 	h.setCookie(c, accessTokenCookie, pair.AccessToken, accessCookieMaxAge, false)
-}
-
-// isAllowedRedirect reports whether url exactly matches a configured target.
-// Exact matching closes the open-redirect: an attacker cannot point the flow at
-// their own domain to harvest tokens.
-func (h *AuthHandler) isAllowedRedirect(url string) bool {
-	for _, allowed := range h.cfg.AllowedRedirectURLs {
-		if url == allowed {
-			return true
-		}
-	}
-	return false
 }
 
 func (h *AuthHandler) GoogleLogin(c *gin.Context) {
@@ -121,7 +110,7 @@ func (h *AuthHandler) GoogleCallback(c *gin.Context) {
 
 	if redirectURL, err := c.Cookie(redirectURLCookie); err == nil && redirectURL != "" {
 		h.clearCookie(c, redirectURLCookie)
-		if !h.isAllowedRedirect(redirectURL) {
+		if !h.configSvc.IsRedirectAllowed(c.Request.Context(), redirectURL) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "redirect_url not allowed"})
 			return
 		}
@@ -226,6 +215,7 @@ func (h *AuthHandler) Me(c *gin.Context) {
 		"email":      user.Email,
 		"name":       user.Name,
 		"avatar_url": user.AvatarURL,
+		"role":       user.Role,
 	})
 }
 

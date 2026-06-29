@@ -69,9 +69,10 @@ type authService struct {
 	tokenRepo   domain.TokenRepository
 	oauthConfig *oauth2.Config
 	signer      *signing.Signer
+	configSvc   ConfigService
 }
 
-func NewAuthService(cfg *config.Config, userRepo domain.UserRepository, tokenRepo domain.TokenRepository, signer *signing.Signer) AuthService {
+func NewAuthService(cfg *config.Config, userRepo domain.UserRepository, tokenRepo domain.TokenRepository, signer *signing.Signer, configSvc ConfigService) AuthService {
 	oauthConfig := &oauth2.Config{
 		ClientID:     cfg.GoogleClientID,
 		ClientSecret: cfg.GoogleSecret,
@@ -86,6 +87,7 @@ func NewAuthService(cfg *config.Config, userRepo domain.UserRepository, tokenRep
 		tokenRepo:   tokenRepo,
 		oauthConfig: oauthConfig,
 		signer:      signer,
+		configSvc:   configSvc,
 	}
 }
 
@@ -109,7 +111,7 @@ func (s *authService) HandleGoogleCallback(ctx context.Context, code string) (*d
 		return nil, ErrEmailNotVerified
 	}
 
-	if !s.isEmailAllowed(info.Email) {
+	if !s.configSvc.IsEmailAllowed(ctx, info.Email) {
 		audit.Event(ctx, "login", "denied_email_not_allowed", slog.String("email", info.Email))
 		return nil, ErrEmailNotAllowed
 	}
@@ -119,16 +121,29 @@ func (s *authService) HandleGoogleCallback(ctx context.Context, code string) (*d
 		return nil, err
 	}
 
+	// ADMIN_EMAILS is the source of truth for the admin set: sync the user's role
+	// to it on every login, so granting/revoking admin is just an env change.
+	desiredRole := domain.RoleUser
+	if s.isAdminEmail(info.Email) {
+		desiredRole = domain.RoleAdmin
+	}
+
 	if user == nil {
 		user = &domain.User{
 			ID:        uuid.New(),
 			Email:     info.Email,
 			Name:      info.Name,
 			AvatarURL: info.Picture,
+			Role:      desiredRole,
 		}
 		if err := s.userRepo.Create(ctx, user); err != nil {
 			return nil, err
 		}
+	} else if user.Role != desiredRole {
+		if err := s.userRepo.UpdateRole(ctx, user.ID, desiredRole); err != nil {
+			return nil, err
+		}
+		user.Role = desiredRole
 	}
 
 	// A fresh login starts a new token family.
@@ -340,12 +355,9 @@ func (s *authService) generateRefreshToken() (string, error) {
 	return generateRefreshToken()
 }
 
-func (s *authService) isEmailAllowed(email string) bool {
-	if len(s.cfg.AllowedEmails) == 0 {
-		return true
-	}
-	for _, allowed := range s.cfg.AllowedEmails {
-		if strings.EqualFold(allowed, email) {
+func (s *authService) isAdminEmail(email string) bool {
+	for _, a := range s.cfg.AdminEmails {
+		if strings.EqualFold(a, email) {
 			return true
 		}
 	}

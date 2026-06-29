@@ -38,3 +38,10 @@ func (r *userRepository) FindByID(ctx context.Context, id uuid.UUID) (*domain.Us
 func (r *userRepository) Create(ctx context.Context, user *domain.User) error {
 	return r.db.WithContext(ctx).Create(user).Error
 }
+
+func (r *userRepository) UpdateRole(ctx context.Context, id uuid.UUID, role string) error {
+	return r.db.WithContext(ctx).
+		Model(&domain.User{}).
+		Where("id = ?", id).
+		Update("role", role).Error
+}

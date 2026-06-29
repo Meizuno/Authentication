@@ -39,6 +39,30 @@ func AuthMiddleware(authService service.AuthService) gin.HandlerFunc {
 	}
 }
 
+// RequireAdmin gates a route to admins. It runs after AuthMiddleware and does a
+// FRESH role lookup from the database (rather than trusting a token claim) so a
+// grant or revoke via ADMIN_EMAILS takes effect on the next request, not after
+// the access token expires.
+func RequireAdmin(authService service.AuthService) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		userID, ok := userIDFromContext(c)
+		if !ok {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
+			return
+		}
+		user, err := authService.GetMe(c.Request.Context(), userID)
+		if err != nil || user == nil {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
+			return
+		}
+		if !user.IsAdmin() {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "admin only"})
+			return
+		}
+		c.Next()
+	}
+}
+
 // userIDFromContext returns the user id injected by AuthMiddleware.
 func userIDFromContext(c *gin.Context) (uuid.UUID, bool) {
 	v, ok := c.Get(contextUserIDKey)

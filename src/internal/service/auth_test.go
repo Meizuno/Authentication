@@ -127,13 +127,67 @@ func (r *fakeUserRepo) Create(_ context.Context, u *domain.User) error {
 	return nil
 }
 
+func (r *fakeUserRepo) UpdateRole(_ context.Context, id uuid.UUID, role string) error {
+	if u, ok := r.byID[id]; ok {
+		u.Role = role
+	}
+	return nil
+}
+
+// fakeAllowlistRepo is an in-memory AllowlistRepository for the service tests.
+type fakeAllowlistRepo struct {
+	emails map[string]struct{}
+	urls   map[string]struct{}
+}
+
+func newFakeAllowlistRepo() *fakeAllowlistRepo {
+	return &fakeAllowlistRepo{emails: map[string]struct{}{}, urls: map[string]struct{}{}}
+}
+
+func (r *fakeAllowlistRepo) ListEmails(_ context.Context) ([]domain.AllowedEmail, error) {
+	out := make([]domain.AllowedEmail, 0, len(r.emails))
+	for e := range r.emails {
+		out = append(out, domain.AllowedEmail{Email: e})
+	}
+	return out, nil
+}
+
+func (r *fakeAllowlistRepo) AddEmail(_ context.Context, email, _ string) error {
+	r.emails[email] = struct{}{}
+	return nil
+}
+
+func (r *fakeAllowlistRepo) RemoveEmail(_ context.Context, email string) error {
+	delete(r.emails, email)
+	return nil
+}
+
+func (r *fakeAllowlistRepo) ListRedirectURLs(_ context.Context) ([]domain.AllowedRedirectURL, error) {
+	out := make([]domain.AllowedRedirectURL, 0, len(r.urls))
+	for u := range r.urls {
+		out = append(out, domain.AllowedRedirectURL{URL: u})
+	}
+	return out, nil
+}
+
+func (r *fakeAllowlistRepo) AddRedirectURL(_ context.Context, url, _ string) error {
+	r.urls[url] = struct{}{}
+	return nil
+}
+
+func (r *fakeAllowlistRepo) RemoveRedirectURL(_ context.Context, url string) error {
+	delete(r.urls, url)
+	return nil
+}
+
 func newTestService(tokenRepo domain.TokenRepository, userRepo domain.UserRepository) *authService {
 	cfg := &config.Config{JWTSecret: "test-secret-that-is-at-least-32-bytes-long"}
 	signer, err := signing.NewSigner(signing.AlgHS256, "", []byte(cfg.JWTSecret))
 	if err != nil {
 		panic(err)
 	}
-	return &authService{cfg: cfg, userRepo: userRepo, tokenRepo: tokenRepo, signer: signer}
+	configSvc := NewConfigService(cfg, newFakeAllowlistRepo())
+	return &authService{cfg: cfg, userRepo: userRepo, tokenRepo: tokenRepo, signer: signer, configSvc: configSvc}
 }
 
 func TestRefreshTokenStoredAsHashNotPlaintext(t *testing.T) {
