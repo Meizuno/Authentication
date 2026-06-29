@@ -71,10 +71,16 @@ func (s *configService) IsEmailAllowed(ctx context.Context, email string) bool {
 	return ok
 }
 
-// IsRedirectAllowed reports whether redirectURL exactly matches a permitted
-// target (env floor ∪ DB). An empty allow-list permits nothing — the safe
-// default for an open-redirect guard.
+// IsRedirectAllowed reports whether redirectURL is a permitted post-login
+// target. A redirect back to the auth service's OWN origin is always allowed —
+// the session cookies already live there, so it cannot leak tokens to a third
+// party; this lets first-party pages such as /admin complete the OAuth
+// round-trip without being added to the allow-list. Cross-origin targets must
+// exactly match an entry in the env floor or the DB (the open-redirect guard).
 func (s *configService) IsRedirectAllowed(ctx context.Context, redirectURL string) bool {
+	if s.isSelfOrigin(redirectURL) {
+		return true
+	}
 	for _, u := range s.cfg.AllowedRedirectURLs {
 		if redirectURL == u {
 			return true
@@ -90,6 +96,20 @@ func (s *configService) IsRedirectAllowed(ctx context.Context, redirectURL strin
 		}
 	}
 	return false
+}
+
+// isSelfOrigin reports whether raw points at the auth service's own scheme+host,
+// derived from GoogleCallbackURL. Same-origin redirects are not open redirects.
+func (s *configService) isSelfOrigin(raw string) bool {
+	self, err := url.Parse(s.cfg.GoogleCallbackURL)
+	if err != nil || self.Host == "" {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return u.Scheme == self.Scheme && u.Host == self.Host
 }
 
 func (s *configService) ListAllowedEmails(ctx context.Context) ([]string, error) {

@@ -26,58 +26,104 @@
   button:hover { background: #2f6fd6; }
   button.del { background: transparent; color: #f87171; font-weight: 500; padding: .25rem .5rem; }
   button.del:hover { background: #2a1416; }
+  button.link { background: transparent; color: #9ab6ff; padding: .25rem 0; font-weight: 500; }
+  button.link:hover { background: transparent; text-decoration: underline; }
   #banner { display: none; padding: .75rem 1rem; border-radius: 8px; margin-bottom: 1.5rem; }
   #banner.err { display: block; background: #2a1416; color: #fca5a5; border: 1px solid #5b2326; }
   #banner.ok { display: block; background: #122017; color: #86efac; border: 1px solid #225235; }
+  #denied { display: none; }
+  #denied b { color: #e6e8ec; }
+  .muted { color: #9aa0aa; }
+  #app { display: none; }
+  #loading { color: #9aa0aa; }
 </style>
 </head>
 <body>
 <main>
   <h1>Auth Admin</h1>
   <p class="sub">Runtime allow-lists. Changes take effect immediately and are written to the audit log.</p>
+
   <div id="banner"></div>
+  <p id="loading">Checking your session…</p>
 
-  <section>
-    <h2>Allowed emails</h2>
-    <ul id="emails"></ul>
-    <form id="email-form">
-      <input id="email-input" type="email" placeholder="person@example.com" autocomplete="off" required />
-      <button type="submit">Add</button>
-    </form>
+  <section id="denied">
+    <h2>Access denied</h2>
+    <p>Signed in as <b id="denied-email"></b> (role: <span id="denied-role" class="muted"></span>).
+       This console is for admins only.</p>
+    <button class="link" id="switch">Sign in with a different account</button>
   </section>
 
-  <section>
-    <h2>Allowed redirect URLs</h2>
-    <ul id="urls"></ul>
-    <form id="url-form">
-      <input id="url-input" type="url" placeholder="https://app.meizuno.com/api/auth/callback" autocomplete="off" required />
-      <button type="submit">Add</button>
-    </form>
-  </section>
+  <div id="app">
+    <section>
+      <h2>Allowed emails</h2>
+      <ul id="emails"></ul>
+      <form id="email-form">
+        <input id="email-input" type="email" placeholder="person@example.com" autocomplete="off" required />
+        <button type="submit">Add</button>
+      </form>
+    </section>
+
+    <section>
+      <h2>Allowed redirect URLs</h2>
+      <ul id="urls"></ul>
+      <form id="url-form">
+        <input id="url-input" type="url" placeholder="https://app.meizuno.com/api/auth/callback" autocomplete="off" required />
+        <button type="submit">Add</button>
+      </form>
+    </section>
+  </div>
 </main>
 
 <script>
   const tokenFromCookie = () =>
     (document.cookie.match(/(?:^|;\s*)access_token=([^;]*)/) || [])[1] || "";
+  const authHeader = () => ({ "Authorization": "Bearer " + tokenFromCookie() });
+  const $ = (id) => document.getElementById(id);
 
   function banner(msg, kind) {
-    const b = document.getElementById("banner");
+    const b = $("banner");
     b.textContent = msg;
     b.className = kind;
     if (kind === "ok") setTimeout(() => { b.className = ""; }, 2500);
   }
 
+  // Resolve the current user: try /me, and if the access token is missing or
+  // expired, attempt one cookie-based refresh before giving up. Returns the user
+  // object, or null when the visitor is anonymous.
+  async function getMe() {
+    let res = await fetch("/me", { headers: authHeader() });
+    if (res.status === 401) {
+      const refreshed = await fetch("/refresh", { method: "POST" });
+      if (refreshed.ok) res = await fetch("/me", { headers: authHeader() });
+    }
+    if (res.status === 401) return null;
+    if (!res.ok) throw new Error("Could not load your account (" + res.status + ")");
+    return res.json();
+  }
+
+  function goLogin() {
+    // Guard against a redirect loop if login never establishes a session here.
+    if (sessionStorage.getItem("admin_login_attempted")) {
+      $("loading").style.display = "none";
+      banner("Could not sign you in. Reload to retry, or check your email is allowed.", "err");
+      return;
+    }
+    sessionStorage.setItem("admin_login_attempted", "1");
+    location.href = "/google?redirect_url=" + encodeURIComponent(location.origin + "/admin");
+  }
+
+  async function switchAccount() {
+    try { await fetch("/logout", { method: "POST", headers: authHeader() }); } catch (e) { /* ignore */ }
+    sessionStorage.removeItem("admin_login_attempted");
+    location.href = "/google?redirect_url=" + encodeURIComponent(location.origin + "/admin");
+  }
+
   async function api(method, path, body) {
     const res = await fetch(path, {
       method,
-      headers: {
-        "Authorization": "Bearer " + tokenFromCookie(),
-        ...(body ? { "Content-Type": "application/json" } : {}),
-      },
+      headers: { ...authHeader(), ...(body ? { "Content-Type": "application/json" } : {}) },
       body: body ? JSON.stringify(body) : undefined,
     });
-    if (res.status === 401) throw new Error("Not signed in. Log in at auth.meizuno.com first.");
-    if (res.status === 403) throw new Error("Admin only — your account is not an admin.");
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || ("Request failed (" + res.status + ")"));
     return data;
@@ -107,7 +153,7 @@
 
   async function loadEmails() {
     const { emails } = await api("GET", "/admin/api/allowed-emails");
-    renderList(document.getElementById("emails"), emails || [], async (email) => {
+    renderList($("emails"), emails || [], async (email) => {
       try { await api("DELETE", "/admin/api/allowed-emails", { email }); await loadEmails(); banner("Removed " + email, "ok"); }
       catch (e) { banner(e.message, "err"); }
     });
@@ -115,27 +161,45 @@
 
   async function loadUrls() {
     const { urls } = await api("GET", "/admin/api/allowed-redirect-urls");
-    renderList(document.getElementById("urls"), urls || [], async (url) => {
+    renderList($("urls"), urls || [], async (url) => {
       try { await api("DELETE", "/admin/api/allowed-redirect-urls", { url }); await loadUrls(); banner("Removed " + url, "ok"); }
       catch (e) { banner(e.message, "err"); }
     });
   }
 
-  document.getElementById("email-form").addEventListener("submit", async (e) => {
+  $("email-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const input = document.getElementById("email-input");
+    const input = $("email-input");
     try { await api("POST", "/admin/api/allowed-emails", { email: input.value }); input.value = ""; await loadEmails(); banner("Email added", "ok"); }
     catch (err) { banner(err.message, "err"); }
   });
 
-  document.getElementById("url-form").addEventListener("submit", async (e) => {
+  $("url-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const input = document.getElementById("url-input");
+    const input = $("url-input");
     try { await api("POST", "/admin/api/allowed-redirect-urls", { url: input.value }); input.value = ""; await loadUrls(); banner("URL added", "ok"); }
     catch (err) { banner(err.message, "err"); }
   });
 
+  $("switch").addEventListener("click", switchAccount);
+
   (async () => {
+    let me;
+    try { me = await getMe(); }
+    catch (e) { $("loading").style.display = "none"; banner(e.message, "err"); return; }
+
+    if (!me) { goLogin(); return; }              // anonymous → Google login
+    sessionStorage.removeItem("admin_login_attempted");
+    $("loading").style.display = "none";
+
+    if (me.role !== "admin") {                   // signed in, but not an admin
+      $("denied-email").textContent = me.email || "(unknown)";
+      $("denied-role").textContent = me.role || "user";
+      $("denied").style.display = "block";
+      return;
+    }
+
+    $("app").style.display = "block";            // admin → the console
     try { await loadEmails(); await loadUrls(); }
     catch (e) { banner(e.message, "err"); }
   })();
