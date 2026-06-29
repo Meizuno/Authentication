@@ -43,9 +43,12 @@ func NewConfigService(cfg *config.Config, repo domain.AllowlistRepository) Confi
 	return &configService{cfg: cfg, repo: repo}
 }
 
-// IsEmailAllowed reports whether the email may sign in. With no allow-list
-// configured anywhere (env and DB both empty) every verified email is allowed —
-// preserving the original behaviour. Matching is case-insensitive.
+// IsEmailAllowed reports whether the email may sign in. The allow-list is the
+// union of ALLOWED_EMAILS (env), ADMIN_EMAILS (env), and the DB allowed_emails
+// table. It is fail-CLOSED: an empty allow-list permits NO ONE (never everyone),
+// so a misconfiguration, an empty DB, or a wiped allow-list denies access rather
+// than opening the door. Admins in ADMIN_EMAILS are always included, so they can
+// always bootstrap and are never locked out. Matching is case-insensitive.
 func (s *configService) IsEmailAllowed(ctx context.Context, email string) bool {
 	want := strings.ToLower(strings.TrimSpace(email))
 
@@ -64,9 +67,6 @@ func (s *configService) IsEmailAllowed(ctx context.Context, email string) bool {
 		}
 	}
 
-	if len(allowed) == 0 {
-		return true
-	}
 	_, ok := allowed[want]
 	return ok
 }

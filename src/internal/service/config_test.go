@@ -8,10 +8,10 @@ import (
 	"github.com/myronovy/authentication/src/internal/config"
 )
 
-func TestIsEmailAllowedEmptyAllowsAll(t *testing.T) {
+func TestIsEmailAllowedEmptyDeniesAll(t *testing.T) {
 	cs := NewConfigService(&config.Config{}, newFakeAllowlistRepo())
-	if !cs.IsEmailAllowed(context.Background(), "anyone@example.com") {
-		t.Fatal("empty allow-list should allow all (original behaviour)")
+	if cs.IsEmailAllowed(context.Background(), "anyone@example.com") {
+		t.Fatal("empty allow-list must deny everyone (fail-closed)")
 	}
 }
 
