@@ -42,6 +42,14 @@ type Signer struct {
 	publicKey crypto.PublicKey
 	kid       string
 	jwk       *jwk
+
+	// verifyKeys maps kid -> public key for asymmetric verification. It holds the
+	// active key plus any previous keys added for a seamless rotation overlap, so
+	// tokens signed by a just-retired key still verify until they expire.
+	verifyKeys map[string]crypto.PublicKey
+	// extraJWKs are the previous public keys published in the JWK Set alongside
+	// the active one (so external verifiers can pick by kid during rotation).
+	extraJWKs []jwk
 }
 
 // NewSigner builds a Signer. A private key (PEM) is parsed whenever provided so
@@ -67,6 +75,7 @@ func NewSigner(alg, privateKeyPEM string, secret []byte) (*Signer, error) {
 			return nil, err
 		}
 		s.kid, s.jwk = kid, j
+		s.verifyKeys = map[string]crypto.PublicKey{kid: s.publicKey}
 	}
 
 	switch alg {
@@ -116,28 +125,73 @@ func (s *Signer) Verify(tokenString string, opts ...jwt.ParserOption) (*jwt.Toke
 			}
 			return s.legacySecret, nil
 		case *jwt.SigningMethodEd25519:
-			if pub, ok := s.publicKey.(ed25519.PublicKey); ok {
+			if pub, ok := s.verifyKeyFor(t).(ed25519.PublicKey); ok {
 				return pub, nil
 			}
-			return nil, errors.New("no Ed25519 public key configured")
+			return nil, errors.New("no Ed25519 public key for the token's kid")
 		case *jwt.SigningMethodRSA:
-			if pub, ok := s.publicKey.(*rsa.PublicKey); ok {
+			if pub, ok := s.verifyKeyFor(t).(*rsa.PublicKey); ok {
 				return pub, nil
 			}
-			return nil, errors.New("no RSA public key configured")
+			return nil, errors.New("no RSA public key for the token's kid")
 		default:
 			return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
 		}
 	}, opts...)
 }
 
-// JWKS returns the public JWK Set. It is a slice so a future rotation can
-// publish the current and next keys together; today it holds zero or one key.
-func (s *Signer) JWKS() JWKS {
-	if s.jwk == nil {
-		return JWKS{Keys: []jwk{}}
+// verifyKeyFor selects the public key to verify a token against by its kid
+// header, falling back to the active key when a token carries no kid (legacy).
+// An unknown kid resolves to nil, so the caller rejects the token.
+func (s *Signer) verifyKeyFor(t *jwt.Token) crypto.PublicKey {
+	if kid, ok := t.Header["kid"].(string); ok && kid != "" {
+		return s.verifyKeys[kid]
 	}
-	return JWKS{Keys: []jwk{*s.jwk}}
+	return s.publicKey
+}
+
+// AddVerificationKeys registers extra PUBLIC keys (a PEM bundle, one or more
+// "PUBLIC KEY" blocks) used for verification only — the previous signing keys
+// during a rotation overlap. Tokens signed by them keep verifying (by kid) until
+// they expire, and they are published in the JWK Set. Idempotent; an empty
+// bundle is a no-op. Public keys are not secret.
+func (s *Signer) AddVerificationKeys(pemBundle string) error {
+	if s.verifyKeys == nil {
+		s.verifyKeys = map[string]crypto.PublicKey{}
+	}
+	rest := []byte(pemBundle)
+	for {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		pub, err := x509.ParsePKIXPublicKey(block.Bytes)
+		if err != nil {
+			return fmt.Errorf("parse previous public key: %w", err)
+		}
+		kid, j, err := publicJWK(pub)
+		if err != nil {
+			return err
+		}
+		if _, exists := s.verifyKeys[kid]; exists {
+			continue // already the active key or a duplicate
+		}
+		s.verifyKeys[kid] = pub
+		s.extraJWKs = append(s.extraJWKs, *j)
+	}
+	return nil
+}
+
+// JWKS returns the public JWK Set: the active signing key plus any previous keys
+// kept for a rotation overlap, each addressable by its kid.
+func (s *Signer) JWKS() JWKS {
+	keys := []jwk{}
+	if s.jwk != nil {
+		keys = append(keys, *s.jwk)
+	}
+	keys = append(keys, s.extraJWKs...)
+	return JWKS{Keys: keys}
 }
 
 // JWKS is the JSON Web Key Set document.

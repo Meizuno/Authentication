@@ -81,6 +81,12 @@ func main() {
 	if err != nil {
 		fatal("failed to init token signer", err)
 	}
+	// Register any previous signing keys (verification-only) for a seamless
+	// rotation overlap — tokens minted by a just-retired key keep validating
+	// until they expire.
+	if err := signer.AddVerificationKeys(cfg.JWTPreviousPublicKeys); err != nil {
+		fatal("failed to load previous verification keys", err)
+	}
 
 	// Wire up layers
 	userRepo := repository.NewUserRepository(db)

@@ -16,23 +16,24 @@ import (
 const minJWTSecretLen = 32
 
 type Config struct {
-	Port                string
-	DatabaseURL         string
-	JWTSecret           string
-	JWTSigningAlg       string
-	JWTPrivateKey       string
-	JWTIssuer           string
-	JWTAudience         []string
-	GoogleClientID      string
-	GoogleSecret        string
-	GoogleCallbackURL   string
-	AllowedEmails       []string
-	AllowedRedirectURLs []string
-	AdminEmails         []string
-	CookieSecure        bool
-	CookieDomain        string
-	RateLimitRPS        float64
-	RateLimitBurst      int
+	Port                  string
+	DatabaseURL           string
+	JWTSecret             string
+	JWTSigningAlg         string
+	JWTPrivateKey         string
+	JWTPreviousPublicKeys string
+	JWTIssuer             string
+	JWTAudience           []string
+	GoogleClientID        string
+	GoogleSecret          string
+	GoogleCallbackURL     string
+	AllowedEmails         []string
+	AllowedRedirectURLs   []string
+	AdminEmails           []string
+	CookieSecure          bool
+	CookieDomain          string
+	RateLimitRPS          float64
+	RateLimitBurst        int
 }
 
 func Load() *Config {
@@ -41,23 +42,24 @@ func Load() *Config {
 	}
 
 	cfg := &Config{
-		Port:                getEnv("PORT", "8080"),
-		DatabaseURL:         mustGetEnv("DATABASE_URL"),
-		JWTSecret:           getEnv("JWT_SECRET", ""),
-		JWTSigningAlg:       getEnv("JWT_SIGNING_ALG", signing.AlgHS256),
-		JWTPrivateKey:       loadPrivateKey(),
-		JWTIssuer:           getEnv("JWT_ISSUER", ""),
-		JWTAudience:         parseList(getEnv("JWT_AUDIENCE", "")),
-		GoogleClientID:      mustGetEnv("GOOGLE_CLIENT_ID"),
-		GoogleSecret:        mustGetEnv("GOOGLE_CLIENT_SECRET"),
-		GoogleCallbackURL:   mustGetEnv("GOOGLE_CALLBACK_URL"),
-		AllowedEmails:       parseList(getEnv("ALLOWED_EMAILS", "")),
-		AllowedRedirectURLs: parseList(getEnv("ALLOWED_REDIRECT_URLS", "")),
-		AdminEmails:         parseList(getEnv("ADMIN_EMAILS", "")),
-		CookieSecure:        getBoolEnv("COOKIE_SECURE", true),
-		CookieDomain:        getEnv("COOKIE_DOMAIN", ""),
-		RateLimitRPS:        getFloatEnv("RATE_LIMIT_RPS", 5),
-		RateLimitBurst:      getIntEnv("RATE_LIMIT_BURST", 10),
+		Port:                  getEnv("PORT", "8080"),
+		DatabaseURL:           mustGetEnv("DATABASE_URL"),
+		JWTSecret:             getEnv("JWT_SECRET", ""),
+		JWTSigningAlg:         getEnv("JWT_SIGNING_ALG", signing.AlgHS256),
+		JWTPrivateKey:         loadPrivateKey(),
+		JWTPreviousPublicKeys: loadPreviousPublicKeys(),
+		JWTIssuer:             getEnv("JWT_ISSUER", ""),
+		JWTAudience:           parseList(getEnv("JWT_AUDIENCE", "")),
+		GoogleClientID:        mustGetEnv("GOOGLE_CLIENT_ID"),
+		GoogleSecret:          mustGetEnv("GOOGLE_CLIENT_SECRET"),
+		GoogleCallbackURL:     mustGetEnv("GOOGLE_CALLBACK_URL"),
+		AllowedEmails:         parseList(getEnv("ALLOWED_EMAILS", "")),
+		AllowedRedirectURLs:   parseList(getEnv("ALLOWED_REDIRECT_URLS", "")),
+		AdminEmails:           parseList(getEnv("ADMIN_EMAILS", "")),
+		CookieSecure:          getBoolEnv("COOKIE_SECURE", true),
+		CookieDomain:          getEnv("COOKIE_DOMAIN", ""),
+		RateLimitRPS:          getFloatEnv("RATE_LIMIT_RPS", 5),
+		RateLimitBurst:        getIntEnv("RATE_LIMIT_BURST", 10),
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -98,6 +100,24 @@ func loadPrivateKey() string {
 		data, err := os.ReadFile(path) // #nosec G304
 		if err != nil {
 			log.Fatalf("failed to read JWT_PRIVATE_KEY_FILE: %v", err)
+		}
+		return string(data)
+	}
+	return ""
+}
+
+// loadPreviousPublicKeys resolves the verification-only public keys kept during
+// a signing-key rotation overlap, from JWT_PREVIOUS_PUBLIC_KEYS (inline PEM) or
+// the file named by JWT_PREVIOUS_PUBLIC_KEYS_FILE. These are public keys, not
+// secrets. Empty (the steady state) is fine.
+func loadPreviousPublicKeys() string {
+	if keys := getEnv("JWT_PREVIOUS_PUBLIC_KEYS", ""); keys != "" {
+		return keys
+	}
+	if path := getEnv("JWT_PREVIOUS_PUBLIC_KEYS_FILE", ""); path != "" {
+		data, err := os.ReadFile(path) // #nosec G304
+		if err != nil {
+			log.Fatalf("failed to read JWT_PREVIOUS_PUBLIC_KEYS_FILE: %v", err)
 		}
 		return string(data)
 	}

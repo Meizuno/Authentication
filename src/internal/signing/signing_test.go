@@ -45,6 +45,84 @@ func validClaims() jwt.MapClaims {
 	return jwt.MapClaims{"sub": "user-1", "exp": time.Now().Add(time.Minute).Unix()}
 }
 
+func pubPEM(t *testing.T, s *Signer) string {
+	t.Helper()
+	der, err := x509.MarshalPKIXPublicKey(s.publicKey)
+	if err != nil {
+		t.Fatalf("marshal pkix: %v", err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
+}
+
+func TestSeamlessRotationVerifiesPreviousKey(t *testing.T) {
+	// Old signer (key A) mints a token before rotation.
+	old, err := NewSigner(AlgEdDSA, edKeyPEM(t), nil)
+	if err != nil {
+		t.Fatalf("NewSigner old: %v", err)
+	}
+	tok, err := old.Sign(validClaims())
+	if err != nil {
+		t.Fatalf("Sign: %v", err)
+	}
+
+	// New signer (key B) is the active signer after rotation.
+	newSigner, err := NewSigner(AlgEdDSA, edKeyPEM(t), nil)
+	if err != nil {
+		t.Fatalf("NewSigner new: %v", err)
+	}
+
+	// Before the overlap is configured, B must reject A's token (unknown kid).
+	if _, err := newSigner.Verify(tok, jwt.WithExpirationRequired()); err == nil {
+		t.Fatal("token from the old key verified without its public key registered")
+	}
+
+	// Register A's public key for the overlap — A's token now verifies on B.
+	if err := newSigner.AddVerificationKeys(pubPEM(t, old)); err != nil {
+		t.Fatalf("AddVerificationKeys: %v", err)
+	}
+	if parsed, err := newSigner.Verify(tok, jwt.WithExpirationRequired()); err != nil || !parsed.Valid {
+		t.Fatalf("old-key token rejected during overlap: %v", err)
+	}
+
+	// B still verifies its own freshly-signed tokens.
+	own, err := newSigner.Sign(validClaims())
+	if err != nil {
+		t.Fatalf("Sign own: %v", err)
+	}
+	if _, err := newSigner.Verify(own, jwt.WithExpirationRequired()); err != nil {
+		t.Fatalf("new-key token rejected: %v", err)
+	}
+
+	// JWKS publishes both keys with distinct kids.
+	keys := newSigner.JWKS().Keys
+	if len(keys) != 2 {
+		t.Fatalf("JWKS should publish 2 keys during overlap, got %d", len(keys))
+	}
+	if keys[0].Kid == keys[1].Kid {
+		t.Fatal("JWKS keys must have distinct kids")
+	}
+}
+
+func TestAddVerificationKeysEmptyAndDuplicate(t *testing.T) {
+	s, err := NewSigner(AlgEdDSA, edKeyPEM(t), nil)
+	if err != nil {
+		t.Fatalf("NewSigner: %v", err)
+	}
+	if err := s.AddVerificationKeys(""); err != nil {
+		t.Fatalf("empty bundle: %v", err)
+	}
+	if n := len(s.JWKS().Keys); n != 1 {
+		t.Fatalf("empty bundle changed JWKS to %d keys", n)
+	}
+	// Re-adding the active key's own public PEM must not duplicate it.
+	if err := s.AddVerificationKeys(pubPEM(t, s)); err != nil {
+		t.Fatalf("re-add active: %v", err)
+	}
+	if n := len(s.JWKS().Keys); n != 1 {
+		t.Fatalf("active key was duplicated in JWKS (%d keys)", n)
+	}
+}
+
 func TestRoundTripEdDSA(t *testing.T) {
 	s, err := NewSigner(AlgEdDSA, edKeyPEM(t), nil)
 	if err != nil {
